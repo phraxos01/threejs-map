@@ -2,7 +2,7 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<title>Plain Map — Trails &amp; Big Jumps</title>
+<title>Plain Map MX — Trails, Big Jumps &amp; Suspension</title>
 <style>
   html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0f12; }
   #hud {
@@ -23,9 +23,13 @@
 </style>
 </head>
 <body>
-<div id="hud"><div class="big"><span id="speed">0</span> km/h</div><div id="air"></div></div>
+<div id="hud">
+  <div class="big"><span id="speed">0</span> km/h</div>
+  <div>GEAR <span id="gear">1</span>/5</div>
+  <div id="air"></div>
+</div>
 <div id="toast"></div>
-<div id="help">W/S ride &nbsp;·&nbsp; A/D steer &nbsp;·&nbsp; Shift boost &nbsp;·&nbsp; mouse drag orbit</div>
+<div id="help">W/S ride &nbsp;·&nbsp; A/D steer &nbsp;·&nbsp; Shift boost &nbsp;·&nbsp; Space hop &nbsp;·&nbsp; mouse drag orbit &nbsp;·&nbsp; sound starts on first key</div>
 <script type="importmap">
 { "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
 </script>
@@ -48,8 +52,12 @@ function vnoise(x, z) {
   return a + (b - a) * u + (c - a) * w + (a - b - c + d) * u * w;
 }
 function fbm(x, z) {
-  return vnoise(x, z) * 0.55 + vnoise(x * 2.1 + 7, z * 2.1 + 3) * 0.27 + vnoise(x * 4.3 + 13, z * 4.3 + 9) * 0.18;
+  return vnoise(x, z) * 0.5
+       + vnoise(x * 2.03 + 7, z * 2.03 + 3) * 0.25
+       + vnoise(x * 4.11 + 13, z * 4.11 + 9) * 0.15
+       + vnoise(x * 8.07 + 29, z * 8.07 + 23) * 0.10;
 }
+const clamp = (v, a, b) => Math.max(a, Math.min(b, v));
 
 // ---------- trails ----------
 const trails = [
@@ -81,11 +89,9 @@ function trailDir(seg) {
 }
 
 // ---------- jumps ----------
-// Each jump: kicker ramp along a trail, then a gap, then a downslope landing mound.
 const jumps = [];
 function addJump(trailIdx, nearPoint, length, width, height) {
   const tr = trails[trailIdx];
-  // snap to nearest point on the trail to get a ride-aligned direction
   let best = { d: Infinity, seg: null, t: 0 };
   for (let i = 0; i < tr.pts.length - 1; i++) {
     const [ax, az] = tr.pts[i], [bx, bz] = tr.pts[i + 1];
@@ -97,32 +103,29 @@ function addJump(trailIdx, nearPoint, length, width, height) {
     if (d < best.d) best = { d, seg: [ax, az, bx, bz], t: u };
   }
   const [dx, dz] = trailDir(best.seg);
-  const [ax, az] = tr.pts[0];
   const px = best.seg[0] + (best.seg[2] - best.seg[0]) * best.t;
   const pz = best.seg[1] + (best.seg[3] - best.seg[1]) * best.t;
   jumps.push({ x: px, z: pz, dx, dz, length, width, height, gap: height * 3.2, landLen: height * 4.5 });
 }
-addJump(0, [40, 20], 12, 8, 4.2);
-addJump(0, [130, 55], 10, 7, 3.4);
-addJump(1, [-10, 60], 13, 8, 5.0);
-addJump(2, [-60, -170], 12, 8, 4.6);
-addJump(2, [130, -110], 10, 7, 3.6);
-addJump(3, [10, 80], 11, 7, 4.0);
+addJump(0, [40, 20], 12, 8, 5.8);
+addJump(0, [130, 55], 10, 7, 4.6);
+addJump(1, [-10, 60], 13, 8, 7.0);
+addJump(2, [-60, -170], 12, 8, 6.4);
+addJump(2, [130, -110], 10, 7, 4.9);
+addJump(3, [10, 80], 11, 7, 5.4);
 
-const smoothstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+const smoothstep = (a, b, x) => { const t = clamp((x - a) / (b - a), 0, 1); return t * t * (3 - 2 * t); };
 
 function jumpHeight(j, x, z) {
   const rx = x - j.x, rz = z - j.z;
-  const s = rx * j.dx + rz * j.dz;           // along travel direction
-  const o = Math.abs(rx * -j.dz + rz * j.dx); // across
+  const s = rx * j.dx + rz * j.dz;
+  const o = Math.abs(rx * -j.dz + rz * j.dx);
   if (o > j.width / 2) return 0;
   const edge = smoothstep(j.width / 2, j.width / 2 - 2, o);
-  // kicker: rises to full height at the lip, then a hard drop (the gap)
   if (s >= 0 && s <= j.length) {
     const t = s / j.length;
     return j.height * t * t * edge;
   }
-  // landing: crest slightly below lip height, sloping down
   const ls = s - j.length - j.gap;
   if (ls >= 0 && ls <= j.landLen) {
     const t = ls / j.landLen;
@@ -132,15 +135,37 @@ function jumpHeight(j, x, z) {
   return 0;
 }
 
+// ---------- topography ----------
 function baseHeight(x, z) {
-  return (fbm(x * 0.012, z * 0.012) - 0.5) * 9 + (fbm(x * 0.05 + 40, z * 0.05 + 40) - 0.5) * 1.6;
+  const cont = (fbm(x * 0.0042 + 11, z * 0.0042 + 7) - 0.5) * 38;
+  const hills = (fbm(x * 0.017 + 3, z * 0.017 + 9) - 0.5) * 9;
+  const r = 1 - Math.abs(fbm(x * 0.011 + 21, z * 0.011 + 17) * 2 - 1);
+  const ridges = r * r * 5.5;
+  const detail = (fbm(x * 0.085 + 41, z * 0.085 + 31) - 0.5) * 1.2;
+  return cont + hills + ridges + detail;
 }
+
+// low-pass copy of the terrain used to grade the trails through hills
+const SN = 128, SS = MAP / SN;
+const smoothGrid = new Float32Array((SN + 1) * (SN + 1));
+for (let i = 0; i <= SN; i++)
+  for (let k = 0; k <= SN; k++)
+    smoothGrid[i * (SN + 1) + k] = baseHeight(-HALF + i * SS, -HALF + k * SS);
+function smoothBase(x, z) {
+  const gx = clamp((x + HALF) / SS, 0, SN - 0.001);
+  const gz = clamp((z + HALF) / SS, 0, SN - 0.001);
+  const i = Math.floor(gx), k = Math.floor(gz), u = gx - i, w = gz - k;
+  const a = smoothGrid[i * (SN + 1) + k], b = smoothGrid[(i + 1) * (SN + 1) + k];
+  const c = smoothGrid[i * (SN + 1) + k + 1], d = smoothGrid[(i + 1) * (SN + 1) + k + 1];
+  return a + (b - a) * u + (c - a) * w + (a - b - c + d) * u * w;
+}
+
 function heightAt(x, z) {
   let h = baseHeight(x, z);
   const nt = distToTrail(x, z);
   if (nt.trail && nt.d < 5) {
     const w = smoothstep(5, 1.2, nt.d);
-    h = h * (1 - w * 0.85);
+    h += (smoothBase(x, z) - h) * (w * 0.92);
   }
   for (const j of jumps) h += jumpHeight(j, x, z);
   return h;
@@ -154,7 +179,7 @@ document.body.appendChild(renderer.domElement);
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0xbfd9ee);
-scene.fog = new THREE.Fog(0xbfd9ee, 180, 420);
+scene.fog = new THREE.Fog(0xbfd9ee, 200, 460);
 
 const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 900);
 const sun = new THREE.DirectionalLight(0xfff3dd, 2.1);
@@ -187,16 +212,12 @@ function drawTrail(tr) {
   };
   path(); ctx.strokeStyle = '#4c3a24'; ctx.lineWidth = 46; ctx.stroke();
   path(); ctx.strokeStyle = '#8a6b42'; ctx.lineWidth = 36; ctx.stroke();
-  // wheel ruts
   for (const off of [-7, 7]) {
-    ctx.save(); ctx.translate(cx(0), cy(0)); ctx.scale(1, 1);
     ctx.beginPath();
     ctx.moveTo(cx(tr.pts[0][0]), cy(tr.pts[0][1]) + off);
     for (let i = 1; i < tr.pts.length; i++) ctx.lineTo(cx(tr.pts[i][0]), cy(tr.pts[i][1]) + off);
     ctx.strokeStyle = 'rgba(60,44,26,0.55)'; ctx.lineWidth = 4; ctx.stroke();
-    ctx.restore();
   }
-  // dirt speckle
   for (let i = 0; i < tr.pts.length * 260; i++) {
     const j = Math.floor(Math.random() * (tr.pts.length - 1));
     const [ax, az] = tr.pts[j], [bx, bz] = tr.pts[j + 1];
@@ -206,7 +227,6 @@ function drawTrail(tr) {
     ctx.fillStyle = `rgba(${110 + Math.random() * 40 | 0},${85 + Math.random() * 30 | 0},50,0.35)`;
     ctx.fillRect(cx(x), cy(z), 3, 3);
   }
-  // leaves on leaf trails
   if (tr.leaf) {
     const cols = ['#c96a1e', '#d99427', '#a8451a', '#e0b13a', '#8f3a12'];
     for (let i = 0; i < tr.pts.length * 700; i++) {
@@ -232,9 +252,7 @@ function drawTrail(tr) {
 }
 trails.forEach(drawTrail);
 
-// jump paint: chevrons on the kicker, stripes at the lip, target on landing
 for (const j of jumps) {
-  const px = -j.dz, pz = j.dx;
   const stripe = (s, w, col) => {
     ctx.save();
     ctx.translate(cx(j.x + j.dx * s), cy(j.z + j.dz * s));
@@ -245,7 +263,6 @@ for (const j of jumps) {
   };
   stripe(j.length - 0.9, 0.8, '#ffffff');
   stripe(j.length + j.gap + 0.8, 0.8, '#e2482f');
-  // chevrons
   for (let k = 0; k < 3; k++) {
     const s = 2.5 + k * 3;
     ctx.save();
@@ -264,7 +281,7 @@ groundTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
 groundTex.colorSpace = THREE.SRGBColorSpace;
 
 // ---------- terrain mesh ----------
-const SEG = 300;
+const SEG = 400;
 const geo = new THREE.PlaneGeometry(MAP, MAP, SEG, SEG);
 geo.rotateX(-Math.PI / 2);
 const pos = geo.attributes.position;
@@ -275,12 +292,11 @@ geo.computeVertexNormals();
 const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1 }));
 scene.add(ground);
 
-// edge skirt so the map reads as a big plain horizon
 const skirt = new THREE.Mesh(
   new THREE.RingGeometry(HALF - 0.5, HALF + 260, 64, 1).rotateX(-Math.PI / 2),
   new THREE.MeshStandardMaterial({ color: 0x6d8a45, roughness: 1 })
 );
-skirt.position.y = -2;
+skirt.position.y = -4;
 scene.add(skirt);
 
 // ---------- trees ----------
@@ -306,37 +322,87 @@ const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, 120);
 }
 scene.add(trunks, canopies);
 
-// ---------- rider ----------
+// ---------- rider with MX suspension ----------
 const rider = new THREE.Group();
+rider.rotation.order = 'YXZ';
+const chassis = new THREE.Group();
+rider.add(chassis);
+const wheelMat = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 });
+const bodyMat = new THREE.MeshStandardMaterial({ color: 0x2244aa, roughness: 0.6 });
+const metalMat = new THREE.MeshStandardMaterial({ color: 0x9aa3ad, roughness: 0.35, metalness: 0.6 });
+let fork, arm;
 {
-  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x2244aa, roughness: 0.6 });
-  const dark = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 });
   const frame = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 1.7), bodyMat);
   frame.position.y = 0.75;
-  const w1 = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.16, 14), dark);
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.6), wheelMat);
+  seat.position.set(0, 1.0, -0.4);
+  const bars = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.08, 0.08), wheelMat);
+  bars.position.set(0, 1.15, 0.7);
+  const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.07, 0.09, 0.7, 8), metalMat);
+  pipe.rotation.x = Math.PI / 2 - 0.35;
+  pipe.position.set(0.16, 0.85, -0.75);
+  const armGeo = new THREE.BoxGeometry(0.08, 0.08, 0.55);
+  arm = new THREE.Mesh(armGeo, metalMat);
+  arm.rotation.x = 0.69;
+  arm.position.set(0, 0.6, -0.66);
+  chassis.add(frame, seat, bars, pipe, arm);
+  const w1 = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.16, 14), wheelMat);
   w1.rotation.z = Math.PI / 2; w1.position.set(0, 0.42, 0.85);
   const w2 = w1.clone(); w2.position.z = -0.85;
-  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.6), dark);
-  seat.position.set(0, 1.0, -0.4);
-  const bars = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.08, 0.08), dark);
-  bars.position.set(0, 1.15, 0.7);
-  rider.add(frame, w1, w2, seat, bars);
+  const forkGeo = new THREE.CylinderGeometry(0.045, 0.045, 0.62, 8);
+  fork = new THREE.Mesh(forkGeo, metalMat);
+  rider.add(w1, w2, fork);
 }
 scene.add(rider);
 
+// ---------- engine audio (synthesized) ----------
+let audio = null;
+function initAudio() {
+  if (audio) { audio.ctx.resume(); return; }
+  const ctx = new (window.AudioContext || window.webkitAudioContext)();
+  const master = ctx.createGain();
+  master.gain.value = 0.5;
+  master.connect(ctx.destination);
+  const osc1 = ctx.createOscillator(); osc1.type = 'sawtooth';
+  const osc2 = ctx.createOscillator(); osc2.type = 'square';
+  const filt = ctx.createBiquadFilter(); filt.type = 'lowpass';
+  filt.frequency.value = 400; filt.Q.value = 3.5;
+  const eng = ctx.createGain(); eng.gain.value = 0.0;
+  osc1.connect(filt); osc2.connect(filt);
+  filt.connect(eng); eng.connect(master);
+  osc1.start(); osc2.start();
+  const noiseBuf = ctx.createBuffer(1, Math.floor(ctx.sampleRate * 0.35), ctx.sampleRate);
+  const nd = noiseBuf.getChannelData(0);
+  for (let i = 0; i < nd.length; i++) nd[i] = Math.random() * 2 - 1;
+  audio = { ctx, osc1, osc2, filt, eng, master, noiseBuf, load: 0 };
+}
+addEventListener('pointerdown', () => initAudio());
+function thump(strength) {
+  if (!audio || strength < 4) return;
+  const t = audio.ctx.currentTime;
+  const src = audio.ctx.createBufferSource();
+  src.buffer = audio.noiseBuf;
+  const f = audio.ctx.createBiquadFilter();
+  f.type = 'lowpass'; f.frequency.value = 140 + strength * 12;
+  const g = audio.ctx.createGain();
+  g.gain.setValueAtTime(Math.min(0.6, strength * 0.035), t);
+  g.gain.exponentialRampToValueAtTime(0.001, t + 0.28);
+  src.connect(f); f.connect(g); g.connect(audio.master);
+  src.start(t); src.stop(t + 0.32);
+}
+
 // ---------- state ----------
 const P = { x: trails[0].pts[0][0], z: trails[0].pts[0][1], y: 0, vx: 0, vz: 0, vy: 0, heading: 0, grounded: true };
-P.y = heightAt(P.x, P.z);
 const t0 = trails[0];
 P.heading = Math.atan2(t0.pts[1][0] - t0.pts[0][0], t0.pts[1][1] - t0.pts[0][1]);
+P.y = heightAt(P.x, P.z);
 const keys = {};
-addEventListener('keydown', e => keys[e.code] = true);
+addEventListener('keydown', e => { initAudio(); keys[e.code] = true; });
 addEventListener('keyup', e => keys[e.code] = false);
 
-let camYaw = P.heading, camPitch = 0.32, camDist = 11;
-scene.add(sun.target);
+let camYaw = P.heading, camPitch = 0.32;
 let dragging = false, lx = 0, ly = 0;
-renderer.domElement.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+renderer.domElement.addEventListener('pointerdown', e => { initAudio(); dragging = true; lx = e.clientX; ly = e.clientY; });
 addEventListener('pointerup', () => dragging = false);
 addEventListener('pointermove', e => {
   if (!dragging) return;
@@ -353,60 +419,75 @@ function showToast(msg, col) {
 }
 
 let airStart = 0, airDist = 0, airLx = P.x, airLz = P.z;
+let susp = 0.08, suspV = 0, pitchSm = 0, rollSm = 0;
 
 // ---------- loop ----------
 const clock = new THREE.Clock();
 const speedEl = document.getElementById('speed');
+const gearEl = document.getElementById('gear');
 const airEl = document.getElementById('air');
+
+function updateEngine(dt, sp, throttle) {
+  const sn = Math.min(1, sp / 40);
+  const gear = Math.min(4, Math.floor(sn * 4.999));
+  const frac = gear < 4 ? (sn * 4.999 - gear) : 1;
+  gearEl.textContent = gear + 1;
+  if (!audio) return;
+  let rpm = 0.25 + frac * 0.75;
+  if (!P.grounded && throttle) rpm = Math.min(1.25, rpm + 0.4);
+  const loadT = (throttle ? 0.6 : 0.28) * (0.4 + sn * 0.6);
+  audio.load += (loadT - audio.load) * Math.min(1, 7 * dt);
+  const t = audio.ctx.currentTime;
+  const f = 46 + rpm * 215;
+  audio.osc1.frequency.setTargetAtTime(f, t, 0.02);
+  audio.osc2.frequency.setTargetAtTime(f * 0.5, t, 0.02);
+  audio.filt.frequency.setTargetAtTime(240 + rpm * 2300 + audio.load * 900, t, 0.03);
+  audio.eng.gain.setTargetAtTime(0.08 + audio.load * 0.22, t, 0.05);
+}
 
 function animate() {
   requestAnimationFrame(animate);
   const dt = Math.min(clock.getDelta(), 0.05);
   const boost = keys.ShiftLeft || keys.ShiftRight ? 1.7 : 1;
+  const throttle = !!keys.KeyW;
 
-  // input: accelerate / brake / steer along the ground
   const fwdX = Math.sin(P.heading), fwdZ = Math.cos(P.heading);
   if (P.grounded) {
-    if (keys.KeyW) { P.vx += fwdX * 26 * boost * dt; P.vz += fwdZ * 26 * boost * dt; }
-    if (keys.KeyS) { P.vx -= fwdX * 18 * dt; P.vz -= fwdZ * 18 * dt; }
+    if (keys.KeyW) { P.vx += fwdX * 30 * boost * dt; P.vz += fwdZ * 30 * boost * dt; }
+    if (keys.KeyS) { P.vx -= fwdX * 20 * dt; P.vz -= fwdZ * 20 * dt; }
     const steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
     P.heading += steer * 1.9 * dt * Math.min(1, Math.hypot(P.vx, P.vz) / 8);
   } else {
     P.vx += fwdX * 4 * dt; P.vz += fwdZ * 4 * dt;
   }
 
-  // friction + clamp
   const fr = P.grounded ? 0.995 ** (dt * 60) : 0.999 ** (dt * 60);
   P.vx *= fr; P.vz *= fr;
   const sp = Math.hypot(P.vx, P.vz);
-  const maxSp = 34 * boost;
+  const maxSp = 40 * boost;
   if (sp > maxSp) { P.vx *= maxSp / sp; P.vz *= maxSp / sp; }
 
-  P.vy -= 26 * dt;
+  P.vy -= 23 * dt;
   P.x += P.vx * dt; P.z += P.vz * dt; P.y += P.vy * dt;
 
-  // bounds
   const lim = HALF - 6;
   P.x = Math.max(-lim, Math.min(lim, P.x));
   P.z = Math.max(-lim, Math.min(lim, P.z));
 
-  // ground collision
   const g = heightAt(P.x, P.z);
   if (P.y <= g) {
     if (!P.grounded) {
       const airT = clock.elapsedTime - airStart;
       const impact = -P.vy;
+      suspV += impact * 0.055;
+      thump(impact);
       const slope = groundSlopeAlong(P.x, P.z, P.vx, P.vz);
-      let msg = null, col = '#fff';
       if (airT > 0.45) {
-        const speedAtLand = Math.hypot(P.vx, P.vz);
-        if (impact > 22) { msg = 'Hard slam!'; col = '#ff5a4a'; }
-        else if (slope > 0.35 && impact < 15) { msg = `Clean landing! ${airT.toFixed(1)}s air`; col = '#7dff9a'; }
-        else { msg = `Landed · ${airT.toFixed(1)}s air · ${(airDist).toFixed(0)}m`; col = '#ffe27a'; }
-        if (airDist > 30 && impact < 20) showToast(`BIG AIR — ${airDist.toFixed(0)}m!`, '#7dff9a');
-        else if (msg) showToast(msg, col);
+        if (impact > 22) showToast('Hard slam!', '#ff5a4a');
+        else if (slope > 0.35 && impact < 15) showToast(`Clean landing! ${airT.toFixed(1)}s air`, '#7dff9a');
+        else showToast(`Landed · ${airT.toFixed(1)}s air · ${airDist.toFixed(0)}m`, '#ffe27a');
+        if (airDist > 32 && impact < 20) showToast(`BIG AIR — ${airDist.toFixed(0)}m!`, '#7dff9a');
       }
-      // landing on a downslope keeps speed
       if (slope > 0.2) { P.vx *= 0.98; P.vz *= 0.98; } else { P.vx *= 0.82; P.vz *= 0.82; }
     }
     P.y = g;
@@ -420,36 +501,78 @@ function animate() {
     } else {
       if (P.grounded) {
         airStart = clock.elapsedTime; airLx = P.x; airLz = P.z; airDist = 0;
+        P.vy += Math.min(3.5, sp * 0.09);
       }
       P.grounded = false;
       airDist = Math.max(airDist, Math.hypot(P.x - airLx, P.z - airLz));
     }
   }
 
-  // small hop
-  if (P.grounded && keys.Space) { P.vy = 7; P.grounded = false; airStart = clock.elapsedTime; airLx = P.x; airLz = P.z; airDist = 0; }
+  if (P.grounded && keys.Space) {
+    P.vy = 9.5; P.grounded = false;
+    airStart = clock.elapsedTime; airLx = P.x; airLz = P.z; airDist = 0;
+    suspV -= 1.2;
+  }
 
-  // orient rider
+  // suspension spring-damper
+  const rest = P.grounded ? 0.085 : 0.015;
+  suspV += ((rest - susp) * 95 - suspV * 12) * dt;
+  susp = clamp(susp + suspV * dt, 0, 0.42);
+  if ((susp >= 0.42 && suspV > 0) || (susp <= 0 && suspV < -0.5)) suspV *= -0.25;
+
+  // orientation: pitch from front/rear axle contact, roll from steering
+  const fG = heightAt(P.x + fwdX * 0.85, P.z + fwdZ * 0.85);
+  const rG = heightAt(P.x - fwdX * 0.85, P.z - fwdZ * 0.85);
+  const pitchT = P.grounded
+    ? -Math.atan2(fG - rG, 1.7)
+    : clamp(-P.vy * 0.03, -0.6, 0.55);
+  pitchSm += (pitchT - pitchSm) * Math.min(1, 12 * dt);
+  const steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+  const rollT = P.grounded ? -steer * 0.4 * Math.min(1, sp / 14) : rollSm * 0.98;
+  rollSm += (rollT - rollSm) * Math.min(1, 8 * dt);
+
   rider.position.set(P.x, P.y, P.z);
   rider.rotation.y = P.heading;
-  if (!P.grounded) rider.rotation.x = Math.max(-0.5, Math.min(0.5, P.vy * 0.02));
-  else rider.rotation.x = -groundSlopeAlong(P.x, P.z, fwdX, fwdZ);
+  rider.rotation.x = pitchSm;
+  chassis.position.y = -susp;
+  chassis.rotation.z = rollSm;
+  chassis.rotation.x = (throttle && P.grounded ? -0.05 : 0) + (P.grounded ? 0 : clamp(-P.vy * 0.012, -0.12, 0.12));
+  const forkLen = 0.62 - susp;
+  fork.scale.y = forkLen / 0.62;
+  fork.position.set(0, 0.42 + forkLen / 2, 0.85);
+  arm.position.y = 0.6 - susp * 0.5;
 
-  // camera
-  const cd = camDist + sp * 0.12;
+  // camera: speed-scaled follow with look-ahead, auto-align, terrain clamp
+  if (!dragging) {
+    let da = P.heading - camYaw;
+    da = Math.atan2(Math.sin(da), Math.cos(da));
+    camYaw += da * Math.min(1, 3 * dt);
+  }
+  const cd = 9.5 + sp * 0.16;
   const cxp = P.x - Math.sin(camYaw) * Math.cos(camPitch) * cd;
   const czp = P.z - Math.cos(camYaw) * Math.cos(camPitch) * cd;
-  const cyp = P.y + 3 + Math.sin(camPitch) * cd;
-  camera.position.lerp(new THREE.Vector3(cxp, cyp, czp), 1 - 0.001 ** dt);
-  const look = new THREE.Vector3(P.x + Math.sin(camYaw) * 6, P.y + 1.4, P.z + Math.cos(camYaw) * 6);
+  let cyp = P.y + 2.8 + Math.sin(camPitch) * cd;
+  cyp = Math.max(cyp, heightAt(cxp, czp) + 1.4);
+  camera.position.lerp(new THREE.Vector3(cxp, cyp, czp), 1 - 0.0008 ** dt);
+  const look = new THREE.Vector3(
+    P.x + P.vx * 0.12 + fwdX * 3,
+    P.y + 1.5,
+    P.z + P.vz * 0.12 + fwdZ * 3
+  );
   camera.lookAt(look);
+  const fovT = clamp(62 + sp * 0.32, 62, 78);
+  if (Math.abs(camera.fov - fovT) > 0.05) {
+    camera.fov += (fovT - camera.fov) * Math.min(1, 5 * dt);
+    camera.updateProjectionMatrix();
+  }
+
   sun.position.set(P.x + 120, 180, P.z + 60);
   sun.target.position.set(P.x, P.y, P.z);
   sun.target.updateMatrixWorld();
 
-  // hud
-  speedEl.textContent = (Math.hypot(P.vx, P.vz) * 3.6).toFixed(0);
-  airEl.textContent = P.grounded ? '' : `AIR ${((clock.elapsedTime - airStart)).toFixed(1)}s`;
+  speedEl.textContent = (sp * 3.6).toFixed(0);
+  airEl.textContent = P.grounded ? '' : `AIR ${(clock.elapsedTime - airStart).toFixed(1)}s`;
+  updateEngine(dt, sp, throttle || (!P.grounded && boost > 1));
   if (toastTimer > 0) { toastTimer -= dt; if (toastTimer <= 0) toast.style.opacity = 0; }
 
   renderer.render(scene, camera);
