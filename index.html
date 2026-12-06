@@ -1,0 +1,473 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Plain Map — Trails &amp; Big Jumps</title>
+<style>
+  html, body { margin: 0; height: 100%; overflow: hidden; background: #0d0f12; }
+  #hud {
+    position: fixed; top: 12px; left: 12px; color: #eef2f5;
+    font: 600 14px/1.5 system-ui, sans-serif; text-shadow: 0 1px 3px #000;
+    pointer-events: none; user-select: none;
+  }
+  #hud .big { font-size: 22px; }
+  #toast {
+    position: fixed; top: 18%; left: 50%; transform: translateX(-50%);
+    color: #fff; font: 800 30px system-ui, sans-serif; text-shadow: 0 2px 6px #000;
+    opacity: 0; transition: opacity .25s; pointer-events: none; white-space: nowrap;
+  }
+  #help {
+    position: fixed; bottom: 12px; left: 12px; color: #cfd6dd;
+    font: 12px/1.6 system-ui, sans-serif; text-shadow: 0 1px 3px #000; user-select: none;
+  }
+</style>
+</head>
+<body>
+<div id="hud"><div class="big"><span id="speed">0</span> km/h</div><div id="air"></div></div>
+<div id="toast"></div>
+<div id="help">W/S ride &nbsp;·&nbsp; A/D steer &nbsp;·&nbsp; Shift boost &nbsp;·&nbsp; mouse drag orbit</div>
+<script type="importmap">
+{ "imports": { "three": "https://unpkg.com/three@0.160.0/build/three.module.js" } }
+</script>
+<script type="module">
+import * as THREE from 'three';
+
+const MAP = 400, HALF = MAP / 2;
+
+// ---------- value noise ----------
+function hash(ix, iz) {
+  let h = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453;
+  return h - Math.floor(h);
+}
+function smooth(t) { return t * t * (3 - 2 * t); }
+function vnoise(x, z) {
+  const ix = Math.floor(x), iz = Math.floor(z);
+  const fx = x - ix, fz = z - iz;
+  const a = hash(ix, iz), b = hash(ix + 1, iz), c = hash(ix, iz + 1), d = hash(ix + 1, iz + 1);
+  const u = smooth(fx), w = smooth(fz);
+  return a + (b - a) * u + (c - a) * w + (a - b - c + d) * u * w;
+}
+function fbm(x, z) {
+  return vnoise(x, z) * 0.55 + vnoise(x * 2.1 + 7, z * 2.1 + 3) * 0.27 + vnoise(x * 4.3 + 13, z * 4.3 + 9) * 0.18;
+}
+
+// ---------- trails ----------
+const trails = [
+  { pts: [[-180, -140], [-90, -80], [-20, -30], [40, 20], [120, 60], [180, 40]], leaf: false },
+  { pts: [[-170, 120], [-80, 90], [-10, 60], [70, 110], [150, 150]], leaf: true },
+  { pts: [[-140, 170], [-100, 60], [-130, -20], [-60, -170], [40, -140], [130, -110]], leaf: true },
+  { pts: [[10, -180], [30, -60], [10, 80], [60, 170]], leaf: false },
+];
+function distToTrail(x, z, maxD) {
+  let best = Infinity, bestTrail = null, seg = null, t = 0;
+  for (const tr of trails) {
+    for (let i = 0; i < tr.pts.length - 1; i++) {
+      const [ax, az] = tr.pts[i], [bx, bz] = tr.pts[i + 1];
+      const dx = bx - ax, dz = bz - az;
+      const len2 = dx * dx + dz * dz;
+      let u = ((x - ax) * dx + (z - az) * dz) / len2;
+      u = Math.max(0, Math.min(1, u));
+      const px = ax + dx * u, pz = az + dz * u;
+      const d = Math.hypot(x - px, z - pz);
+      if (d < best) { best = d; bestTrail = tr; seg = [ax, az, bx, bz]; t = u; }
+    }
+  }
+  return { d: best, trail: bestTrail, seg, t };
+}
+function trailDir(seg) {
+  const dx = seg[2] - seg[0], dz = seg[3] - seg[1];
+  const l = Math.hypot(dx, dz);
+  return [dx / l, dz / l];
+}
+
+// ---------- jumps ----------
+// Each jump: kicker ramp along a trail, then a gap, then a downslope landing mound.
+const jumps = [];
+function addJump(trailIdx, nearPoint, length, width, height) {
+  const tr = trails[trailIdx];
+  // snap to nearest point on the trail to get a ride-aligned direction
+  let best = { d: Infinity, seg: null, t: 0 };
+  for (let i = 0; i < tr.pts.length - 1; i++) {
+    const [ax, az] = tr.pts[i], [bx, bz] = tr.pts[i + 1];
+    const dx = bx - ax, dz = bz - az, len2 = dx * dx + dz * dz;
+    let u = ((nearPoint[0] - ax) * dx + (nearPoint[1] - az) * dz) / len2;
+    u = Math.max(0, Math.min(1, u));
+    const px = ax + dx * u, pz = az + dz * u;
+    const d = Math.hypot(nearPoint[0] - px, nearPoint[1] - pz);
+    if (d < best.d) best = { d, seg: [ax, az, bx, bz], t: u };
+  }
+  const [dx, dz] = trailDir(best.seg);
+  const [ax, az] = tr.pts[0];
+  const px = best.seg[0] + (best.seg[2] - best.seg[0]) * best.t;
+  const pz = best.seg[1] + (best.seg[3] - best.seg[1]) * best.t;
+  jumps.push({ x: px, z: pz, dx, dz, length, width, height, gap: height * 3.2, landLen: height * 4.5 });
+}
+addJump(0, [40, 20], 12, 8, 4.2);
+addJump(0, [130, 55], 10, 7, 3.4);
+addJump(1, [-10, 60], 13, 8, 5.0);
+addJump(2, [-60, -170], 12, 8, 4.6);
+addJump(2, [130, -110], 10, 7, 3.6);
+addJump(3, [10, 80], 11, 7, 4.0);
+
+const smoothstep = (a, b, x) => { const t = Math.max(0, Math.min(1, (x - a) / (b - a))); return t * t * (3 - 2 * t); };
+
+function jumpHeight(j, x, z) {
+  const rx = x - j.x, rz = z - j.z;
+  const s = rx * j.dx + rz * j.dz;           // along travel direction
+  const o = Math.abs(rx * -j.dz + rz * j.dx); // across
+  if (o > j.width / 2) return 0;
+  const edge = smoothstep(j.width / 2, j.width / 2 - 2, o);
+  // kicker: rises to full height at the lip, then a hard drop (the gap)
+  if (s >= 0 && s <= j.length) {
+    const t = s / j.length;
+    return j.height * t * t * edge;
+  }
+  // landing: crest slightly below lip height, sloping down
+  const ls = s - j.length - j.gap;
+  if (ls >= 0 && ls <= j.landLen) {
+    const t = ls / j.landLen;
+    const rise = smoothstep(0, 0.12, t);
+    return j.height * 0.75 * (1 - t) * (1 - t) * rise * edge;
+  }
+  return 0;
+}
+
+function baseHeight(x, z) {
+  return (fbm(x * 0.012, z * 0.012) - 0.5) * 9 + (fbm(x * 0.05 + 40, z * 0.05 + 40) - 0.5) * 1.6;
+}
+function heightAt(x, z) {
+  let h = baseHeight(x, z);
+  const nt = distToTrail(x, z);
+  if (nt.trail && nt.d < 5) {
+    const w = smoothstep(5, 1.2, nt.d);
+    h = h * (1 - w * 0.85);
+  }
+  for (const j of jumps) h += jumpHeight(j, x, z);
+  return h;
+}
+
+// ---------- scene ----------
+const renderer = new THREE.WebGLRenderer({ antialias: true });
+renderer.setSize(innerWidth, innerHeight);
+renderer.setPixelRatio(Math.min(devicePixelRatio, 2));
+document.body.appendChild(renderer.domElement);
+
+const scene = new THREE.Scene();
+scene.background = new THREE.Color(0xbfd9ee);
+scene.fog = new THREE.Fog(0xbfd9ee, 180, 420);
+
+const camera = new THREE.PerspectiveCamera(62, innerWidth / innerHeight, 0.1, 900);
+const sun = new THREE.DirectionalLight(0xfff3dd, 2.1);
+sun.position.set(120, 180, 60);
+scene.add(sun, new THREE.HemisphereLight(0xcfe4ff, 0x5a6b3f, 0.9));
+
+// ---------- ground texture (painted) ----------
+const TEX = 2048, PX = TEX / MAP;
+const cnv = document.createElement('canvas');
+cnv.width = cnv.height = TEX;
+const ctx = cnv.getContext('2d');
+const cx = x => (x + HALF) * PX;
+const cy = z => (z + HALF) * PX;
+
+ctx.fillStyle = '#7d9a4e';
+ctx.fillRect(0, 0, TEX, TEX);
+for (let i = 0; i < 26000; i++) {
+  const x = Math.random() * TEX, y = Math.random() * TEX, r = Math.random() * 22 + 4;
+  const g = 120 + Math.random() * 60;
+  ctx.fillStyle = `rgba(${g - 35},${g},${g - 55},${0.05 + Math.random() * 0.08})`;
+  ctx.beginPath(); ctx.arc(x, y, r, 0, 7); ctx.fill();
+}
+
+function drawTrail(tr) {
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+  const path = () => {
+    ctx.beginPath();
+    ctx.moveTo(cx(tr.pts[0][0]), cy(tr.pts[0][1]));
+    for (let i = 1; i < tr.pts.length; i++) ctx.lineTo(cx(tr.pts[i][0]), cy(tr.pts[i][1]));
+  };
+  path(); ctx.strokeStyle = '#4c3a24'; ctx.lineWidth = 46; ctx.stroke();
+  path(); ctx.strokeStyle = '#8a6b42'; ctx.lineWidth = 36; ctx.stroke();
+  // wheel ruts
+  for (const off of [-7, 7]) {
+    ctx.save(); ctx.translate(cx(0), cy(0)); ctx.scale(1, 1);
+    ctx.beginPath();
+    ctx.moveTo(cx(tr.pts[0][0]), cy(tr.pts[0][1]) + off);
+    for (let i = 1; i < tr.pts.length; i++) ctx.lineTo(cx(tr.pts[i][0]), cy(tr.pts[i][1]) + off);
+    ctx.strokeStyle = 'rgba(60,44,26,0.55)'; ctx.lineWidth = 4; ctx.stroke();
+    ctx.restore();
+  }
+  // dirt speckle
+  for (let i = 0; i < tr.pts.length * 260; i++) {
+    const j = Math.floor(Math.random() * (tr.pts.length - 1));
+    const [ax, az] = tr.pts[j], [bx, bz] = tr.pts[j + 1];
+    const u = Math.random();
+    const x = ax + (bx - ax) * u + (Math.random() - 0.5) * 14;
+    const z = az + (bz - az) * u + (Math.random() - 0.5) * 14;
+    ctx.fillStyle = `rgba(${110 + Math.random() * 40 | 0},${85 + Math.random() * 30 | 0},50,0.35)`;
+    ctx.fillRect(cx(x), cy(z), 3, 3);
+  }
+  // leaves on leaf trails
+  if (tr.leaf) {
+    const cols = ['#c96a1e', '#d99427', '#a8451a', '#e0b13a', '#8f3a12'];
+    for (let i = 0; i < tr.pts.length * 700; i++) {
+      const j = Math.floor(Math.random() * (tr.pts.length - 1));
+      const [ax, az] = tr.pts[j], [bx, bz] = tr.pts[j + 1];
+      const u = Math.random();
+      const x = ax + (bx - ax) * u + (Math.random() - 0.5) * 22;
+      const z = az + (bz - az) * u + (Math.random() - 0.5) * 22;
+      const c = cols[Math.floor(Math.random() * cols.length)];
+      ctx.save();
+      ctx.translate(cx(x), cy(z));
+      ctx.rotate(Math.random() * Math.PI * 2);
+      ctx.fillStyle = c;
+      ctx.globalAlpha = 0.55 + Math.random() * 0.45;
+      ctx.beginPath();
+      ctx.ellipse(0, 0, 4 + Math.random() * 3, 2 + Math.random() * 1.5, 0, 0, 7);
+      ctx.fill();
+      ctx.strokeStyle = 'rgba(90,40,10,0.5)'; ctx.lineWidth = 0.6;
+      ctx.beginPath(); ctx.moveTo(-5, 0); ctx.lineTo(5, 0); ctx.stroke();
+      ctx.restore();
+    }
+  }
+}
+trails.forEach(drawTrail);
+
+// jump paint: chevrons on the kicker, stripes at the lip, target on landing
+for (const j of jumps) {
+  const px = -j.dz, pz = j.dx;
+  const stripe = (s, w, col) => {
+    ctx.save();
+    ctx.translate(cx(j.x + j.dx * s), cy(j.z + j.dz * s));
+    ctx.rotate(Math.atan2(j.dz, j.dx));
+    ctx.fillStyle = col;
+    ctx.fillRect(-w / 2 * PX, -(j.width / 2 - 0.6) * PX, w * PX, (j.width - 1.2) * PX);
+    ctx.restore();
+  };
+  stripe(j.length - 0.9, 0.8, '#ffffff');
+  stripe(j.length + j.gap + 0.8, 0.8, '#e2482f');
+  // chevrons
+  for (let k = 0; k < 3; k++) {
+    const s = 2.5 + k * 3;
+    ctx.save();
+    ctx.translate(cx(j.x + j.dx * s), cy(j.z + j.dz * s));
+    ctx.rotate(Math.atan2(j.dz, j.dx));
+    ctx.strokeStyle = 'rgba(255,255,255,0.85)'; ctx.lineWidth = 6;
+    ctx.beginPath();
+    ctx.moveTo(-9, -22); ctx.lineTo(6, 0); ctx.lineTo(-9, 22);
+    ctx.stroke();
+    ctx.restore();
+  }
+}
+
+const groundTex = new THREE.CanvasTexture(cnv);
+groundTex.anisotropy = renderer.capabilities.getMaxAnisotropy();
+groundTex.colorSpace = THREE.SRGBColorSpace;
+
+// ---------- terrain mesh ----------
+const SEG = 300;
+const geo = new THREE.PlaneGeometry(MAP, MAP, SEG, SEG);
+geo.rotateX(-Math.PI / 2);
+const pos = geo.attributes.position;
+for (let i = 0; i < pos.count; i++) {
+  pos.setY(i, heightAt(pos.getX(i), pos.getZ(i)));
+}
+geo.computeVertexNormals();
+const ground = new THREE.Mesh(geo, new THREE.MeshStandardMaterial({ map: groundTex, roughness: 1 }));
+scene.add(ground);
+
+// edge skirt so the map reads as a big plain horizon
+const skirt = new THREE.Mesh(
+  new THREE.RingGeometry(HALF - 0.5, HALF + 260, 64, 1).rotateX(-Math.PI / 2),
+  new THREE.MeshStandardMaterial({ color: 0x6d8a45, roughness: 1 })
+);
+skirt.position.y = -2;
+scene.add(skirt);
+
+// ---------- trees ----------
+const trunkGeo = new THREE.CylinderGeometry(0.35, 0.5, 4, 6);
+const canopyGeo = new THREE.IcosahedronGeometry(3, 0);
+const trunkMat = new THREE.MeshStandardMaterial({ color: 0x6b4a2b, roughness: 1 });
+const canopyMat = new THREE.MeshStandardMaterial({ color: 0x3f6b2a, roughness: 1 });
+const trunks = new THREE.InstancedMesh(trunkGeo, trunkMat, 120);
+const canopies = new THREE.InstancedMesh(canopyGeo, canopyMat, 120);
+{
+  const m = new THREE.Matrix4(), q = new THREE.Quaternion(), s = new THREE.Vector3(), p = new THREE.Vector3();
+  let n = 0, guard = 0;
+  while (n < 120 && guard++ < 4000) {
+    const x = (Math.random() - 0.5) * (MAP - 40), z = (Math.random() - 0.5) * (MAP - 40);
+    if (distToTrail(x, z).d < 9) continue;
+    const sc = 0.7 + Math.random() * 0.9;
+    p.set(x, heightAt(x, z) + 2 * sc, z); s.set(sc, sc, sc);
+    m.compose(p, q, s); trunks.setMatrixAt(n, m);
+    p.set(x, heightAt(x, z) + 4.6 * sc, z);
+    m.compose(p, q, s); canopies.setMatrixAt(n, m);
+    n++;
+  }
+}
+scene.add(trunks, canopies);
+
+// ---------- rider ----------
+const rider = new THREE.Group();
+{
+  const bodyMat = new THREE.MeshStandardMaterial({ color: 0x2244aa, roughness: 0.6 });
+  const dark = new THREE.MeshStandardMaterial({ color: 0x1a1a1a, roughness: 0.9 });
+  const frame = new THREE.Mesh(new THREE.BoxGeometry(0.5, 0.3, 1.7), bodyMat);
+  frame.position.y = 0.75;
+  const w1 = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.42, 0.16, 14), dark);
+  w1.rotation.z = Math.PI / 2; w1.position.set(0, 0.42, 0.85);
+  const w2 = w1.clone(); w2.position.z = -0.85;
+  const seat = new THREE.Mesh(new THREE.BoxGeometry(0.4, 0.16, 0.6), dark);
+  seat.position.set(0, 1.0, -0.4);
+  const bars = new THREE.Mesh(new THREE.BoxGeometry(1.0, 0.08, 0.08), dark);
+  bars.position.set(0, 1.15, 0.7);
+  rider.add(frame, w1, w2, seat, bars);
+}
+scene.add(rider);
+
+// ---------- state ----------
+const P = { x: trails[0].pts[0][0], z: trails[0].pts[0][1], y: 0, vx: 0, vz: 0, vy: 0, heading: 0, grounded: true };
+P.y = heightAt(P.x, P.z);
+const t0 = trails[0];
+P.heading = Math.atan2(t0.pts[1][0] - t0.pts[0][0], t0.pts[1][1] - t0.pts[0][1]);
+const keys = {};
+addEventListener('keydown', e => keys[e.code] = true);
+addEventListener('keyup', e => keys[e.code] = false);
+
+let camYaw = P.heading, camPitch = 0.32, camDist = 11;
+scene.add(sun.target);
+let dragging = false, lx = 0, ly = 0;
+renderer.domElement.addEventListener('pointerdown', e => { dragging = true; lx = e.clientX; ly = e.clientY; });
+addEventListener('pointerup', () => dragging = false);
+addEventListener('pointermove', e => {
+  if (!dragging) return;
+  camYaw -= (e.clientX - lx) * 0.005;
+  camPitch = Math.max(0.05, Math.min(1.1, camPitch + (e.clientY - ly) * 0.004));
+  lx = e.clientX; ly = e.clientY;
+});
+
+const toast = document.getElementById('toast');
+let toastTimer = 0;
+function showToast(msg, col) {
+  toast.textContent = msg; toast.style.color = col || '#fff'; toast.style.opacity = 1;
+  toastTimer = 1.8;
+}
+
+let airStart = 0, airDist = 0, airLx = P.x, airLz = P.z;
+
+// ---------- loop ----------
+const clock = new THREE.Clock();
+const speedEl = document.getElementById('speed');
+const airEl = document.getElementById('air');
+
+function animate() {
+  requestAnimationFrame(animate);
+  const dt = Math.min(clock.getDelta(), 0.05);
+  const boost = keys.ShiftLeft || keys.ShiftRight ? 1.7 : 1;
+
+  // input: accelerate / brake / steer along the ground
+  const fwdX = Math.sin(P.heading), fwdZ = Math.cos(P.heading);
+  if (P.grounded) {
+    if (keys.KeyW) { P.vx += fwdX * 26 * boost * dt; P.vz += fwdZ * 26 * boost * dt; }
+    if (keys.KeyS) { P.vx -= fwdX * 18 * dt; P.vz -= fwdZ * 18 * dt; }
+    const steer = (keys.KeyA ? 1 : 0) - (keys.KeyD ? 1 : 0);
+    P.heading += steer * 1.9 * dt * Math.min(1, Math.hypot(P.vx, P.vz) / 8);
+  } else {
+    P.vx += fwdX * 4 * dt; P.vz += fwdZ * 4 * dt;
+  }
+
+  // friction + clamp
+  const fr = P.grounded ? 0.995 ** (dt * 60) : 0.999 ** (dt * 60);
+  P.vx *= fr; P.vz *= fr;
+  const sp = Math.hypot(P.vx, P.vz);
+  const maxSp = 34 * boost;
+  if (sp > maxSp) { P.vx *= maxSp / sp; P.vz *= maxSp / sp; }
+
+  P.vy -= 26 * dt;
+  P.x += P.vx * dt; P.z += P.vz * dt; P.y += P.vy * dt;
+
+  // bounds
+  const lim = HALF - 6;
+  P.x = Math.max(-lim, Math.min(lim, P.x));
+  P.z = Math.max(-lim, Math.min(lim, P.z));
+
+  // ground collision
+  const g = heightAt(P.x, P.z);
+  if (P.y <= g) {
+    if (!P.grounded) {
+      const airT = clock.elapsedTime - airStart;
+      const impact = -P.vy;
+      const slope = groundSlopeAlong(P.x, P.z, P.vx, P.vz);
+      let msg = null, col = '#fff';
+      if (airT > 0.45) {
+        const speedAtLand = Math.hypot(P.vx, P.vz);
+        if (impact > 22) { msg = 'Hard slam!'; col = '#ff5a4a'; }
+        else if (slope > 0.35 && impact < 15) { msg = `Clean landing! ${airT.toFixed(1)}s air`; col = '#7dff9a'; }
+        else { msg = `Landed · ${airT.toFixed(1)}s air · ${(airDist).toFixed(0)}m`; col = '#ffe27a'; }
+        if (airDist > 30 && impact < 20) showToast(`BIG AIR — ${airDist.toFixed(0)}m!`, '#7dff9a');
+        else if (msg) showToast(msg, col);
+      }
+      // landing on a downslope keeps speed
+      if (slope > 0.2) { P.vx *= 0.98; P.vz *= 0.98; } else { P.vx *= 0.82; P.vz *= 0.82; }
+    }
+    P.y = g;
+    P.vy = 0;
+    P.grounded = true;
+  } else {
+    const drop = P.y - g;
+    if (P.grounded && drop < 0.9) {
+      P.y = g;
+      P.vy = 0;
+    } else {
+      if (P.grounded) {
+        airStart = clock.elapsedTime; airLx = P.x; airLz = P.z; airDist = 0;
+      }
+      P.grounded = false;
+      airDist = Math.max(airDist, Math.hypot(P.x - airLx, P.z - airLz));
+    }
+  }
+
+  // small hop
+  if (P.grounded && keys.Space) { P.vy = 7; P.grounded = false; airStart = clock.elapsedTime; airLx = P.x; airLz = P.z; airDist = 0; }
+
+  // orient rider
+  rider.position.set(P.x, P.y, P.z);
+  rider.rotation.y = P.heading;
+  if (!P.grounded) rider.rotation.x = Math.max(-0.5, Math.min(0.5, P.vy * 0.02));
+  else rider.rotation.x = -groundSlopeAlong(P.x, P.z, fwdX, fwdZ);
+
+  // camera
+  const cd = camDist + sp * 0.12;
+  const cxp = P.x - Math.sin(camYaw) * Math.cos(camPitch) * cd;
+  const czp = P.z - Math.cos(camYaw) * Math.cos(camPitch) * cd;
+  const cyp = P.y + 3 + Math.sin(camPitch) * cd;
+  camera.position.lerp(new THREE.Vector3(cxp, cyp, czp), 1 - 0.001 ** dt);
+  const look = new THREE.Vector3(P.x + Math.sin(camYaw) * 6, P.y + 1.4, P.z + Math.cos(camYaw) * 6);
+  camera.lookAt(look);
+  sun.position.set(P.x + 120, 180, P.z + 60);
+  sun.target.position.set(P.x, P.y, P.z);
+  sun.target.updateMatrixWorld();
+
+  // hud
+  speedEl.textContent = (Math.hypot(P.vx, P.vz) * 3.6).toFixed(0);
+  airEl.textContent = P.grounded ? '' : `AIR ${((clock.elapsedTime - airStart)).toFixed(1)}s`;
+  if (toastTimer > 0) { toastTimer -= dt; if (toastTimer <= 0) toast.style.opacity = 0; }
+
+  renderer.render(scene, camera);
+}
+
+function groundSlopeAlong(x, z, dx, dz) {
+  const e = 0.8, l = Math.hypot(dx, dz) || 1;
+  const nx = dx / l, nz = dz / l;
+  return (heightAt(x + nx * e, z + nz * e) - heightAt(x - nx * e, z - nz * e)) / (2 * e);
+}
+
+addEventListener('resize', () => {
+  camera.aspect = innerWidth / innerHeight;
+  camera.updateProjectionMatrix();
+  renderer.setSize(innerWidth, innerHeight);
+});
+
+animate();
+</script>
+</body>
+</html>
